@@ -5,7 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
-from planner import journal, plan
+from planner import journal, plan, web
 from planner.api import Api
 from planner.check import check
 from planner.messages import Messages
@@ -274,6 +274,12 @@ class PublisherTest(unittest.TestCase):
                 self.assertNotRegex(code, r"\bprint\(|sys\.std|logging", path.name)
             for key in re.findall(r'\b(?:log|Stop)\("([^"]*)"\)', code):
                 self.assertIn(key, journal.MESSAGES)
+
+
+class RedactTest(unittest.TestCase):
+    def test_tokens_are_hidden(self):
+        for token in ("EAA" + "b" * 180, "EAx" + "7" * 195, "123456789:" + "A" * 35, "ghs_" + "c" * 36):
+            self.assertEqual(web.redact(f"erreur {token} fin"), "erreur <secret> fin")
 
 
 class VaultTest(unittest.TestCase):

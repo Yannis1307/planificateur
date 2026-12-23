@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 
 SECRET_ENV = ("API_TOKEN", "BOT_TOKEN", "BOT_CHAT", "DATA_KEY", "GITHUB_TOKEN")
-SECRET_RE = re.compile(r"EAA[A-Za-z0-9]{20,}|\d{5,}:[A-Za-z0-9_-]{30,}|gh[a-z]_[A-Za-z0-9]{20,}")
+SECRET_RE = re.compile(r"\bEA[A-Za-z0-9]{40,}|\d{5,}:[A-Za-z0-9_-]{30,}|gh[a-z]_[A-Za-z0-9]{20,}")
 USER_AGENT = "planificateur/1.0"
 
 
