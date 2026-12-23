@@ -41,7 +41,8 @@ jobs:
           persist-credentials: false
       - name: Bibliothèque de chiffrement
         id: install
-        run: python3 -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --target "$RUNNER_TEMP/lib" -r requirements.txt
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --target "$RUNNER_TEMP/lib" -r requirements.txt
       - name: Tâche
         run: python3 -m planner run account-1
         env:
@@ -53,7 +54,8 @@ jobs:
           BOT_CHAT: ${{ secrets.BOT_CHAT }}
       - name: Alerte si l'installation a échoué
         if: failure() && steps.install.outcome == 'failure'
-        run: curl -s -o /dev/null --max-time 20 "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=$BOT_CHAT" --data-urlencode "text=⚠️ Planificateur (account-1) - un passage n'a pas pu démarrer (installation ratée). Le suivant réessaiera."
+        run: |
+          curl -s -o /dev/null --max-time 20 "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=$BOT_CHAT" --data-urlencode "text=⚠️ Planificateur (account-1) - un passage n'a pas pu démarrer (installation ratée). Le suivant réessaiera."
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_CHAT: ${{ secrets.BOT_CHAT }}
