@@ -157,8 +157,10 @@ class Publisher:
         aside = len(days) >= MAX_BAD_DAYS
 
         def change(state):
-            plan.find(state, video["id"]).update(container=None, bad_days=days, error=reason,
-                                                 status="failed" if aside else "planned")
+            current = plan.find(state, video["id"])
+            if not current or current["status"] != "planned" or current.get("container") != video["container"]:
+                raise Stop("changed")  # un autre passage s'en occupe, ou l'a déjà publiée
+            current.update(container=None, bad_days=days, error=reason, status="failed" if aside else "planned")
             if aside:
                 plan.set_dates(state, today, keep=False)  # la suivante prend sa place dès aujourd'hui
         self.save(change)

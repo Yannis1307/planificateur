@@ -123,7 +123,10 @@ class World:
             self.files[name] = base64.b64decode(payload["content"])
             return 200, {}
         if path.startswith("/releases/assets/"):
-            number = int(path.rsplit("/", 1)[1])
+            number = path.rsplit("/", 1)[1]
+            if not number.isdigit() or (method == "GET" and int(number) not in self.assets):
+                return 404, {"message": "Not Found"}
+            number = int(number)
             if method == "DELETE":
                 return (204, b"") if self.assets.pop(number, None) else (404, {})
             return 302, b""
