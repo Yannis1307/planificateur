@@ -1,0 +1,53 @@
+name: Passages différés
+
+# Deuxième déclencheur, indépendant de l'horaire de GitHub (account-1.yml), qui saute parfois des passages.
+# On le lance à la main une seule fois : chaque passage attend dans son « environnement » (wait-1, wait-2...), qui a un
+# minuteur en minutes, puis démarre seul. Les passages ne dépendent pas les uns des autres.
+# Pas de « concurrency » ici : un passage qui attend des jours bloquerait l'horaire normal.
+# Mêmes étapes que account-1.yml (un test le vérifie).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "essai : un seul passage (wait-0). complet : les huit."
+        type: choice
+        options: [essai, complet]
+        default: essai
+
+permissions: {}
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ fromJSON(inputs.mode == 'complet' && '["wait-1","wait-2","wait-3","wait-4","wait-5","wait-6","wait-7","wait-8"]' || '["wait-0"]') }}
+    environment: ${{ matrix.slot }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: write   # état chiffré, et suppression des fichiers terminés
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bibliothèque de chiffrement
+        id: install
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --target "$RUNNER_TEMP/lib" -r requirements.txt
+      - name: Tâche
+        run: python3 -m planner run account-1
+        env:
+          PYTHONPATH: ${{ runner.temp }}/lib
+          GITHUB_TOKEN: ${{ github.token }}
+          DATA_KEY: ${{ secrets.DATA_KEY }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_CHAT: ${{ secrets.BOT_CHAT }}
+      - name: Alerte si l'installation a échoué
+        if: failure() && steps.install.outcome == 'failure'
+        run: |
+          curl -s -o /dev/null --max-time 20 "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=$BOT_CHAT" --data-urlencode "text=⚠️ Planificateur (account-1) - un passage n'a pas pu démarrer (installation ratée). Le suivant réessaiera."
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_CHAT: ${{ secrets.BOT_CHAT }}
