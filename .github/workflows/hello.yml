@@ -1,0 +1,10 @@
+name: Hello
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "hello"
