@@ -1,0 +1,213 @@
+"""Faux monde pour les tests : GitHub, Instagram et Telegram en mémoire. Aucune vraie requête."""
+import base64
+import datetime as dt
+import json
+import urllib.parse
+
+from planner import plan, web
+from planner.api import Api
+from planner.messages import Messages
+from planner.repo import AUTHOR, BRANCH, Repo, new_state
+from planner.run import RUN_SECONDS, Publisher
+from planner.vault import Vault, new_key
+
+ID = "account-1"
+PRIVATE = "SECRET-PRIVE"   # présent dans tout ce qui est privé : ne doit jamais apparaître en clair
+USERNAME = f"compte.{PRIVATE}"
+ACCOUNT = {"network": "instagram", "instagram_id": "178", "username": USERNAME, "label": f"@{USERNAME}",
+           "publish_at": "18:30", "start_date": "2026-12-24", "folder": "dossier", "sync_command": "commande"}
+VAULT = Vault(new_key())
+STATE = f"data/{ID}/state.bin"
+SETTINGS = f"data/{ID}/settings.bin"
+
+
+def at(text):
+    return dt.datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=plan.PARIS)
+
+
+class FakeClock:
+    def __init__(self, world):
+        self.world, self.start = world, world.time
+
+    def now(self):
+        return self.world.time.astimezone(plan.PARIS)
+
+    def sleep(self, seconds):
+        self.world.time += dt.timedelta(seconds=max(0, seconds))
+
+    def left(self):
+        return RUN_SECONDS - (self.world.time - self.start).total_seconds()
+
+
+class World:
+    def __init__(self, now="2026-12-24 18:19", videos=0, caption="Légende {n} @ami #mot SECRET-PRIVE"):
+        self.time = at(now)
+        self.files = {SETTINGS: VAULT.seal(json.dumps(ACCOUNT).encode(), f"{ID}/settings")}
+        self.public = []           # tout ce qui est envoyé vers le dépôt public
+        self.version = 0
+        self.assets = {}
+        self.containers = {}       # id -> {"status", "caption", "bytes"}
+        self.media = []            # publications visibles sur le compte
+        self.messages = []
+        self.publish_calls = []    # (heure, état enregistré au moment de l'appel)
+        self.publish_modes = []    # comportement des prochains media_publish ; vide = succès
+        self.container_result = "FINISHED"
+        self.media_down = False
+        self.telegram_down = False
+        self.before_write = None   # appelé une fois juste avant une écriture (écriture concurrente)
+        self.username = USERNAME
+        self.runs = []             # passages de GitHub Actions
+        self.workflow = "active"
+        state = new_state()
+        for n in range(1, videos + 1):
+            self.assets[n] = VAULT.seal(b"video%d SECRET-PRIVE" % n, f"file/f{n}")
+            state["videos"].append({"id": f"v{n}", "name": f"{n:02}", "caption": caption.format(n=n), "asset_id": n,
+                                    "file": f"f{n}", "status": "planned"})
+        plan.set_dates(state, dt.date(2026, 12, 24))
+        self.put_state(state)
+
+    # ---------- Accès pour les tests ----------
+
+    @property
+    def state(self):
+        return json.loads(VAULT.open(self.files[STATE], f"{ID}/state"))
+
+    def put_state(self, state):
+        self.version += 1
+        self.files[STATE] = VAULT.seal(json.dumps(state).encode(), f"{ID}/state")
+
+    def video(self, n):
+        return plan.find(self.state, f"v{n}")
+
+    def run(self, now=None):
+        if now:
+            self.time = at(now)
+        repo = Repo("moi/depot", "ghs", VAULT, self.http)
+        api = Api("178", "tok", allow_publish=True, http=self.http)
+        return Publisher(ID, ACCOUNT, repo, api, Messages("bot", "42", self.http), FakeClock(self)).run()
+
+    # ---------- Réseau ----------
+
+    def http(self, method, url, headers=None, data=None, timeout=60, save_to=None):
+        self.time += dt.timedelta(seconds=1)
+        parts = urllib.parse.urlsplit(url)
+        if parts.hostname.endswith("github.com"):
+            self.public.append(url.encode() + b" " + (data or b""))
+        query = dict(urllib.parse.parse_qsl(parts.query))
+        handler = {"api.github.com": self.github, "graph.facebook.com": self.graph,
+                   "rupload.facebook.com": self.rupload, "api.telegram.org": self.telegram,
+                   "uploads.github.com": self.uploads, "storage.test": self.storage}[parts.hostname]
+        status, body = handler(method, parts.path, query, headers or {}, data)
+        out = {"Location": "https://storage.test" + parts.path} if status == 302 else {}
+        return status, out, body if isinstance(body, bytes) else json.dumps(body).encode()
+
+    def github(self, method, path, query, headers, data):
+        path = path.removeprefix("/repos/moi/depot")
+        payload = json.loads(data) if data else {}
+        if path.startswith("/contents/"):
+            name = path.removeprefix("/contents/")
+            if method == "GET":
+                if name not in self.files:
+                    return 404, {}
+                return 200, {"content": base64.b64encode(self.files[name]).decode(), "sha": str(self.version)}
+            assert payload["branch"] == BRANCH and payload["author"] == payload["committer"] == AUTHOR
+            if self.before_write:
+                hook, self.before_write = self.before_write, None
+                hook()
+            if payload.get("sha") != str(self.version):
+                return 409, {"message": "conflit"}
+            self.version += 1
+            self.files[name] = base64.b64decode(payload["content"])
+            return 200, {}
+        if path.startswith("/releases/assets/"):
+            number = int(path.rsplit("/", 1)[1])
+            if method == "DELETE":
+                return (204, b"") if self.assets.pop(number, None) else (404, {})
+            return 302, b""
+        if path.startswith("/releases/tags/"):
+            return 200, {"id": 1}
+        if path.endswith("/enable"):
+            self.workflow = "active"
+            return 204, b""
+        if path.endswith("/runs"):
+            return 200, {"workflow_runs": self.runs}
+        if path.startswith("/actions/workflows/"):
+            return 200, {"state": self.workflow}
+        if path.startswith("/actions/runs/"):
+            return 200, {"jobs": [{"steps": []}]}
+        if path == "/releases/1/assets":
+            return 200, [{"id": k, "name": f"f{k}.bin", "size": len(v)} for k, v in self.assets.items()]
+        raise AssertionError(path)
+
+    def uploads(self, method, path, query, headers, data):
+        number = max(self.assets, default=0) + 1
+        self.assets[number] = data
+        return 201, {"id": number, "name": query["name"], "size": len(self.assets[number])}
+
+    def storage(self, method, path, query, headers, data):
+        assert "Authorization" not in headers  # le jeton GitHub ne part jamais vers un autre site
+        return 200, self.assets[int(path.rsplit("/", 1)[1])]
+
+    def rupload(self, method, path, query, headers, data):
+        assert headers["Authorization"] == "OAuth tok" and headers["offset"] == "0"
+        body = data.read()
+        assert headers["file_size"] == str(len(body))
+        self.containers[path.rsplit("/", 1)[1]].update(bytes=body, status=self.container_result)
+        return 200, {"success": True}
+
+    def telegram(self, method, path, query, headers, data):
+        if self.telegram_down:
+            raise web.NetError("telegram")
+        if path.endswith("sendMessage"):
+            self.messages.append(json.loads(data)["text"])
+        return 200, {"ok": True}
+
+    def make_public(self, container_id):
+        box = self.containers[container_id]
+        assert box["status"] == "FINISHED", "un conteneur ne peut être publié qu'une fois"
+        box["status"] = "PUBLISHED"
+        media_id = f"m{len(self.media) + 1}"
+        self.media.insert(0, {"id": media_id, "caption": box["caption"].replace("@", "") + " ",
+                              "permalink": f"https://www.instagram.com/reel/{media_id}/",
+                              "timestamp": self.time.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")})
+        return media_id
+
+    def graph(self, method, path, query, headers, data):
+        assert headers["Authorization"] == "Bearer tok"
+        path = path.removeprefix("/v27.0/")
+        params = dict(urllib.parse.parse_qsl(data.decode())) if data else query
+        if path == "178/media" and method == "POST":
+            assert params["media_type"] == "REELS" and params["upload_type"] == "resumable"
+            number = f"c{len(self.containers) + 1}"
+            self.containers[number] = {"status": "IN_PROGRESS", "caption": params["caption"]}
+            return 200, {"id": number, "uri": f"https://rupload.facebook.com/ig-api-upload/v27.0/{number}"}
+        if path == "178/media":
+            if self.media_down:
+                raise web.NetError("graph")
+            return 200, {"data": self.media}
+        if path == "178/media_publish":
+            self.publish_calls.append((self.time.astimezone(plan.PARIS), self.state))
+            mode = self.publish_modes.pop(0) if self.publish_modes else "ok"
+            if mode == "ok":
+                return 200, {"id": self.make_public(params["creation_id"])}
+            if mode == "lost_after":      # publiée, mais la réponse se perd
+                self.make_public(params["creation_id"])
+                raise web.NetError("coupure")
+            if mode == "lost_before":     # jamais arrivée
+                raise web.NetError("coupure")
+            if mode == "http500_after":
+                self.make_public(params["creation_id"])
+                return 500, {"error": {"code": 1, "message": "unknown"}}
+            code = -1 if mode == 2207001 else 9
+            return 400, {"error": {"code": code, "error_subcode": mode, "message": "refus"}}
+        if path == "178/content_publishing_limit":
+            return 200, {"data": [{"quota_usage": 0, "config": {"quota_total": 50}}]}
+        if path == "178":
+            return 200, {"username": self.username, "id": "178"}
+        if path == "debug_token":
+            return 200, {"data": {"type": "SYSTEM_USER", "expires_at": 0,
+                                  "scopes": ["instagram_basic", "instagram_content_publish"]}}
+        if path in self.containers:
+            return 200, {"status_code": self.containers[path]["status"], "status": "détail"}
+        media = next((m for m in self.media if m["id"] == path), None)
+        return (200, {"permalink": media["permalink"]}) if media else (400, {"error": {"code": 100}})

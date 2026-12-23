@@ -1,0 +1,59 @@
+name: Tâche du soir
+
+# La tâche est prévue à 18:30. GitHub lance parfois en retard, ou saute un passage : le premier part donc tôt et
+# attend l'heure exacte. Les suivants sont des secours : si c'est déjà fait, ils s'arrêtent aussitôt.
+on:
+  schedule:
+    - cron: "52 17 * * *"
+      timezone: "Europe/Paris"
+    - cron: "11 18 * * *"
+      timezone: "Europe/Paris"
+    - cron: "24 18 * * *"
+      timezone: "Europe/Paris"
+    - cron: "38 18 * * *"
+      timezone: "Europe/Paris"
+    - cron: "8 19 * * *"
+      timezone: "Europe/Paris"
+    - cron: "53 19 * * *"
+      timezone: "Europe/Paris"
+    - cron: "53 20 * * *"
+      timezone: "Europe/Paris"
+    - cron: "8 22 * * *"
+      timezone: "Europe/Paris"
+  workflow_dispatch:
+
+permissions: {}
+
+# Jamais deux passages en même temps ; ceux qui attendent leur tour sont gardés.
+concurrency:
+  group: account-1
+  queue: max
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: write   # état chiffré, et suppression des fichiers terminés
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bibliothèque de chiffrement
+        id: install
+        run: python3 -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --target "$RUNNER_TEMP/lib" -r requirements.txt
+      - name: Tâche
+        run: python3 -m planner run account-1
+        env:
+          PYTHONPATH: ${{ runner.temp }}/lib
+          GITHUB_TOKEN: ${{ github.token }}
+          DATA_KEY: ${{ secrets.DATA_KEY }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_CHAT: ${{ secrets.BOT_CHAT }}
+      - name: Alerte si l'installation a échoué
+        if: failure() && steps.install.outcome == 'failure'
+        run: curl -s -o /dev/null --max-time 20 "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=$BOT_CHAT" --data-urlencode "text=⚠️ Planificateur (account-1) - un passage n'a pas pu démarrer (installation ratée). Le suivant réessaiera."
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_CHAT: ${{ secrets.BOT_CHAT }}

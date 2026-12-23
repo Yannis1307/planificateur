@@ -1,0 +1,32 @@
+name: Vérification
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: account-1
+  queue: max
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bibliothèque de chiffrement
+        run: python3 -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --target "$RUNNER_TEMP/lib" -r requirements.txt
+      - name: Vérification
+        run: python3 -m planner check account-1
+        env:
+          PYTHONPATH: ${{ runner.temp }}/lib
+          GITHUB_TOKEN: ${{ github.token }}
+          DATA_KEY: ${{ secrets.DATA_KEY }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_CHAT: ${{ secrets.BOT_CHAT }}
