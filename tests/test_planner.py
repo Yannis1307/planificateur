@@ -229,10 +229,20 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             api.publish("c1")
 
-    def test_check_uses_next_video(self):
+    def test_cover_is_sent(self):
+        w = World(videos=2)
+        state = w.state
+        state["videos"][0]["thumb_offset"] = 533
+        w.put_state(state)
+        self.evening(w, "2026-12-24")
+        self.evening(w, "2026-12-25")
+        self.assertEqual([c["thumb_offset"] for c in w.containers.values()], ["533", None])
+
+    def test_check_tries_every_waiting_video(self):
         w = World(videos=2)
         self.assertEqual(self.check(w)[0], 0)
         self.assertIn(b"video1", w.containers["c1"]["bytes"])
+        self.assertIn(b"video2", w.containers["c2"]["bytes"])
         self.assertEqual((w.media, w.video(1)["status"], len(w.assets)), ([], "planned", 2))
 
     def test_check_stops_on_wrong_account(self):

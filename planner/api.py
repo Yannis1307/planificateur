@@ -126,9 +126,12 @@ class Api:
 
     # ---------- Préparation (rien n'est visible sur le compte) ----------
 
-    def create_container(self, caption):
-        result = self._call("POST", f"{self.owner_id}/media", {
-            "media_type": "REELS", "upload_type": "resumable", "caption": caption})
+    def create_container(self, caption, thumb_offset=None):
+        """thumb_offset : l'image de couverture, en millisecondes depuis le début."""
+        params = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true"}
+        if thumb_offset is not None:
+            params["thumb_offset"] = int(thumb_offset)
+        result = self._call("POST", f"{self.owner_id}/media", params)
         uri = result.get("uri") or f"https://{UPLOAD_HOST}/ig-api-upload/{VERSION}/{result['id']}"
         parts = urllib.parse.urlsplit(uri)
         if parts.scheme != "https" or parts.hostname != UPLOAD_HOST:  # le jeton n'est envoyé qu'à Meta

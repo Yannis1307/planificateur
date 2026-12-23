@@ -79,6 +79,9 @@ class World:
     def video(self, n):
         return plan.find(self.state, f"v{n}")
 
+    def video_named(self, name):
+        return next(v for v in self.state["videos"] if v["name"] == name)
+
     def run(self, now=None):
         if now:
             self.time = at(now)
@@ -178,8 +181,10 @@ class World:
         params = dict(urllib.parse.parse_qsl(data.decode())) if data else query
         if path == "178/media" and method == "POST":
             assert params["media_type"] == "REELS" and params["upload_type"] == "resumable"
+            assert params["share_to_feed"] == "true"
             number = f"c{len(self.containers) + 1}"
-            self.containers[number] = {"status": "IN_PROGRESS", "caption": params["caption"]}
+            self.containers[number] = {"status": "IN_PROGRESS", "caption": params["caption"],
+                                       "thumb_offset": params.get("thumb_offset")}
             return 200, {"id": number, "uri": f"https://rupload.facebook.com/ig-api-upload/v27.0/{number}"}
         if path == "178/media":
             if self.media_down:

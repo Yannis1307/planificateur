@@ -144,7 +144,7 @@ class Publisher:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "video.mp4"
             path.write_bytes(self.repo.download_file(video["asset_id"], video["file"]))
-            container_id, uri = self.api.create_container(video["caption"])
+            container_id, uri = self.api.create_container(video["caption"], video.get("thumb_offset"))
             self.api.upload(uri, path)
         log("file_sent")
         return {"id": container_id, "created_at": utc_iso(self.clock.now())}

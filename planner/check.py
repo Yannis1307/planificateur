@@ -59,29 +59,30 @@ def check_token(api, result, messages, account):
 
 
 def check_file(account_id, repo, api, clock, result):
-    """La prochaine vidéo du stock, sinon la vidéo de test."""
-    waiting = [v for v in plan.queue(repo.read_state(account_id)) if v.get("asset_id")]
-    if waiting:
-        asset_id, name, caption = waiting[0]["asset_id"], waiting[0]["file"], waiting[0]["caption"]
-    else:
+    """Toutes les vidéos en attente (10 au plus), sinon la vidéo de test."""
+    videos = [v for v in plan.queue(repo.read_state(account_id)) if v.get("asset_id")][:10]
+    if not videos:
         release = repo.release_id(TEST_TAG)
-        assets = repo.assets(release) if release else []
-        if not assets:
-            result(False, "", "check_file_missing")
-            return
-        asset_id, name, caption = assets[0]["id"], assets[0]["name"].removesuffix(".bin"), "Test technique"
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "video.mp4"
-        path.write_bytes(repo.download_file(asset_id, name))
-        container_id, uri = api.create_container(caption)
-        api.upload(uri, path)
-    log("check_file_ok")
-    status = {}
-    for pause in (5, 15, 30, 60, 60, 60, 60, 60, 60):
-        status = api.container(container_id)
-        if status.get("status_code") != "IN_PROGRESS":
-            break
-        log("check_state_IN_PROGRESS")
-        clock.sleep(pause)
-    result(status.get("status_code") == "FINISHED", "check_state_FINISHED", "check_state_other",
-           f"préparation : {status.get('status_code')} : {status.get('status')}")
+        videos = [{"name": "test", "caption": "Test technique", "asset_id": a["id"], "file": a["name"].removesuffix(".bin")}
+                  for a in (repo.assets(release) if release else [])[:1]]
+    if not videos:
+        result(False, "", "check_file_missing")
+    sent = []
+    for video in videos:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "video.mp4"
+            path.write_bytes(repo.download_file(video["asset_id"], video["file"]))
+            container_id, uri = api.create_container(video["caption"], video.get("thumb_offset"))
+            api.upload(uri, path)
+        log("check_file_ok")
+        sent.append((video["name"], container_id))
+    for name, container_id in sent:
+        status = {}
+        for pause in (5, 15, 30, 60, 60, 60, 60, 60, 60):
+            status = api.container(container_id)
+            if status.get("status_code") != "IN_PROGRESS":
+                break
+            log("check_state_IN_PROGRESS")
+            clock.sleep(pause)
+        result(status.get("status_code") == "FINISHED", "check_state_FINISHED", "check_state_other",
+               f"{name} : {status.get('status_code')} : {status.get('status')}")
