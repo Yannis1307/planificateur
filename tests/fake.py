@@ -60,6 +60,10 @@ class World:
         self.before_write = None   # appelé une fois juste avant une écriture (écriture concurrente)
         self.username = USERNAME
         self.runs = []             # passages de GitHub Actions
+        self.timers = {}           # environnements : nom -> minutes
+        self.delayed = []          # lancements de later.yml : {nom: heure de départ}
+        self.hidden_for = 0        # secondes pendant lesquelles GitHub ne montre pas encore un lancement
+        self.refuse_dispatch = 0   # nombre de prochains lancements refusés
         self.workflow = "active"
         state = new_state()
         for n in range(1, videos + 1):
@@ -68,6 +72,48 @@ class World:
                                     "file": f"f{n}", "status": "planned"})
         plan.set_dates(state, dt.date(2026, 12, 24))
         self.put_state(state)
+
+    # ---------- Passages différés ----------
+
+    def waiting(self):
+        """{environnement: heure de départ} de tout ce qui attend encore. Un double serait vu ici."""
+        found = {}
+        for run in self.delayed:
+            for name, start in run["jobs"].items():
+                if start > self.time:
+                    assert name not in found, "deux passages dans le même environnement"
+                    found[name] = start
+        return found
+
+    def environment(self, method, name, payload):
+        if method == "PUT":
+            assert name not in self.waiting(), "minuteur changé pendant qu'un passage attend"
+            assert 1 <= payload["wait_timer"] <= 43200
+            self.timers[name] = payload["wait_timer"]
+            return 200, {"name": name, "protection_rules": [{"type": "wait_timer", "wait_timer": payload["wait_timer"]}]}
+        assert method == "DELETE" and name not in self.waiting(), "environnement effacé pendant qu'un passage attend"
+        return (204, b"") if self.timers.pop(name, None) else (404, {})
+
+    def later(self, method, path, payload):
+        if path.endswith("/dispatches"):
+            if self.refuse_dispatch:
+                self.refuse_dispatch -= 1
+                return 500, {"message": "panne"}
+            assert payload["ref"] == "main"
+            names = json.loads(payload["inputs"]["slots"])
+            assert len(set(names)) == len(names) <= 256
+            sent = self.time.astimezone(dt.timezone.utc)      # GitHub compte en UTC : l'heure d'été ne change rien
+            self.delayed.append({"at": sent, "timers": {n: self.timers[n] for n in names},
+                                 "jobs": {n: sent + dt.timedelta(minutes=self.timers[n]) for n in names}})
+            return 204, b""
+        return 200, {"workflow_runs": [{"id": 900 + n, "status": "waiting" if any(s > self.time for s in run["jobs"].values()) else "completed"}
+                                       for n, run in enumerate(self.delayed) if self.time >= run["at"] + dt.timedelta(seconds=self.hidden_for)]}
+
+    def pending(self, number):
+        run = self.delayed[number - 900]
+        return 200, [{"environment": {"name": n}, "wait_timer": run["timers"][n],
+                      "wait_timer_started_at": run["at"].astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                     for n, start in run["jobs"].items() if start > self.time]
 
     # ---------- Accès pour les tests ----------
 
@@ -135,6 +181,14 @@ class World:
             return 302, b""
         if path.startswith("/releases/tags/"):
             return 200, {"id": 1}
+        if path == "/environments":
+            return 200, {"environments": [{"name": n} for n in self.timers]}
+        if path.startswith("/environments/"):
+            return self.environment(method, path.removeprefix("/environments/"), payload)
+        if path.startswith("/actions/workflows/later.yml/"):
+            return self.later(method, path, payload)
+        if path.endswith("/pending_deployments"):
+            return self.pending(int(path.split("/")[3]))
         if path.endswith("/enable"):
             self.workflow = "active"
             return 204, b""

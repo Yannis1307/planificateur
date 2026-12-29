@@ -128,6 +128,23 @@ class RaceTest(unittest.TestCase):
     def test_both_are_late(self):
         self.many("19:08", (0, 90), 300)
 
+    def test_every_evening_of_delayed_runs(self):
+        """Ce qui se passe maintenant chaque soir : le passage de 17:50 attend l'heure, celui de 18:20 aussi, et un passage normal
+        en retard peut tomber au même moment."""
+        for seed in range(150):
+            rng = random.Random(seed)
+            with self.subTest(seed=seed):
+                world = SlowWorld(videos=3)
+                world.processing, world.failures = rng.choice((0, 20, 45)), random.Random(seed) if seed % 3 == 0 else None
+                starts = [at("2026-12-24 17:50"), at("2026-12-24 18:20"), at("2026-12-24 18:29")]
+                race(world, [s + dt.timedelta(seconds=rng.uniform(0, 90)) for s in starts], rng)
+                self.assertLessEqual(len(world.media), 1, "deux publications pendant la course")
+                self.assertLessEqual(len(world.publish_calls), 1)
+                world.processing, world.failures = 0, None
+                world.run("2026-12-24 19:15")
+                world.run("2026-12-24 21:00")
+                self.assertEqual(len(world.media), 1, "une seule publication ce soir-là")
+
     def test_uploads_that_fail_and_start_again(self):
         """Les nouveaux essais allongent la préparation : l'autre passage a le temps de publier entre-temps."""
         self.many("18:22", (0, 400), 200, failing=True)

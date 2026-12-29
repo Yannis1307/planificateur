@@ -6,6 +6,7 @@ sinon une copie périmée. Chaque écriture donne la version lue (sha) : si quel
 et la modification est refaite sur la version à jour.
 """
 import base64
+import datetime as dt
 import json
 import secrets
 import urllib.parse
@@ -15,6 +16,7 @@ from . import web
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 BRANCH = "state"
+LATER = "later.yml"
 BLOCK = 8192   # le texte est complété à un multiple de cette taille : la longueur ne dit rien du contenu
 AUTHOR = {"name": "Yannis1307", "email": "206321294+Yannis1307@users.noreply.github.com"}
 
@@ -115,6 +117,36 @@ class Repo:
 
     def enable_workflow(self, workflow):
         self._call("PUT", f"/actions/workflows/{workflow}/enable")
+
+    # ---------- Passages différés (later.yml) : lancés d'avance, chacun attend le minuteur de son environnement ----------
+
+    def delayed(self):
+        """[(environnement, heure de départ)] des passages qui attendent, du plus proche au plus lointain."""
+        runs = self._call("GET", f"/actions/workflows/{LATER}/runs?per_page=100")[1]["workflow_runs"]
+        found = []
+        for run in runs:
+            if run["status"] == "completed":
+                continue
+            for item in self._call("GET", f"/actions/runs/{run['id']}/pending_deployments")[1]:
+                if item.get("wait_timer_started_at"):
+                    started = dt.datetime.fromisoformat(item["wait_timer_started_at"].replace("Z", "+00:00"))
+                    found.append((item["environment"]["name"], started + dt.timedelta(minutes=item["wait_timer"])))
+        return sorted(found, key=lambda x: (x[1], x[0]))
+
+    def set_timer(self, name, minutes):
+        """Crée l'environnement et son minuteur. Jamais sur un environnement où un passage attend déjà."""
+        result = self._call("PUT", f"/environments/{name}", {"wait_timer": minutes})[1]
+        if [r["wait_timer"] for r in result.get("protection_rules") or [] if r["type"] == "wait_timer"] != [minutes]:
+            raise RepoError("GitHub n'a pas enregistré un minuteur : rien n'est lancé pour ce jour")
+
+    def start_delayed(self, names, ref="main"):
+        self._call("POST", f"/actions/workflows/{LATER}/dispatches", {"ref": ref, "inputs": {"slots": json.dumps(names)}})
+
+    def environments(self):
+        return [e["name"] for e in self._call("GET", "/environments?per_page=100")[1]["environments"]]
+
+    def delete_environment(self, name):
+        self._call("DELETE", f"/environments/{name}", ok=(204, 404))
 
     # ---------- Fichiers en attente, chiffrés ----------
 

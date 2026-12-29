@@ -1,18 +1,18 @@
 name: Passages différés
 
-# Deuxième déclencheur, indépendant de l'horaire de GitHub (account-1.yml), qui saute parfois des passages.
-# On le lance à la main une seule fois : chaque passage attend dans son « environnement » (wait-1, wait-2...), qui a un
-# minuteur en minutes, puis démarre seul. Les passages ne dépendent pas les uns des autres.
+# Déclencheur principal, indépendant de l'horaire de GitHub (account-1.yml), qui a souvent des heures de retard.
+# Lancé d'avance, un jour à la fois : chaque passage attend dans son « environnement » (wait-AAAAMMJJ-HHMM), qui a un
+# minuteur en minutes, puis démarre seul. Les passages ne dépendent pas les uns des autres. Sans rien à faire, ils
+# s'arrêtent aussitôt.
 # Pas de « concurrency » ici : un passage qui attend des jours bloquerait l'horaire normal.
 # Mêmes étapes que account-1.yml (un test le vérifie).
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: "essai : un seul passage (wait-0). complet : les huit."
-        type: choice
-        options: [essai, complet]
-        default: essai
+      slots:
+        description: "Environnements à minuteur. Laisser tel quel : un essai."
+        type: string
+        default: '["wait-0"]'
 
 permissions: {}
 
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: ${{ fromJSON(inputs.mode == 'complet' && '["wait-1","wait-2","wait-3","wait-4","wait-5","wait-6","wait-7","wait-8"]' || '["wait-0"]') }}
+        slot: ${{ fromJSON(inputs.slots) }}
     environment: ${{ matrix.slot }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
