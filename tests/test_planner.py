@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import datetime as dt
 import io
 import re
 import unittest
@@ -13,6 +14,9 @@ from planner.repo import Repo
 from planner.vault import Vault, VaultError, new_key
 from tests.fake import ACCOUNT, ID, PRIVATE, VAULT, FakeClock, World, at
 
+# La vraie réponse vue deux soirs de suite : le même fichier est passé plus tard.
+REFUSED = (400, {"debug_info": {"retriable": False, "type": "ProcessingFailedError",
+                                "message": "Request processing failed"}})
 EVENING = ("17:52", "18:11", "18:24", "18:38", "19:08", "19:53", "20:53", "22:08")
 
 
@@ -183,6 +187,96 @@ class PublisherTest(unittest.TestCase):
         w.container_result = "FINISHED"
         self.evening(w, "2026-12-25", EVENING[1:])
         self.assertEqual((w.video(2)["status"], len(w.media)), ("published", 1))
+
+    # ---------- Envoi du fichier : nouveaux essais ----------
+
+    def pauses(self, w):
+        """Secondes entre deux envois, à quelques secondes près (chaque appel du faux réseau dure 1 s)."""
+        times = [when for when, _ in w.uploads_seen]
+        return [(b - a).total_seconds() for a, b in zip(times, times[1:])]
+
+    def test_upload_fails_twice_then_works(self):
+        w = World(videos=2)
+        w.upload_modes = [REFUSED, "cut"]
+        self.assertEqual(w.run("2026-12-24 17:52"), 0)
+        self.assertEqual([box for _, box in w.uploads_seen], ["c1", "c2", "c3"])   # un conteneur neuf à chaque fois
+        self.assertEqual([round(p, -1) for p in self.pauses(w)], [20, 50])
+        self.assertEqual([f"{when:%H:%M}" for when, _ in w.publish_calls], ["18:30"])
+        self.assertEqual(len(w.media), 1)
+        self.assertEqual([m[0] for m in w.messages], ["✅"])                        # aucune alerte
+        self.assertEqual(self.output.getvalue().count("Nouvel essai.\n"), 2)
+
+    def test_container_creation_is_retried_too(self):
+        w = World(videos=1)
+        w.create_modes = [(500, {"code": 2, "message": "unknown"})]
+        self.assertEqual(w.run("2026-12-24 18:19"), 0)
+        self.assertEqual((len(w.media), len(w.publish_calls)), (1, 1))
+
+    def test_upload_always_fails(self):
+        w = World(videos=2)
+        w.upload_modes = [REFUSED] * 1000
+        self.assertEqual(w.run("2026-12-24 17:52"), 1)
+        self.assertEqual(len(w.uploads_seen), 5)
+        for pause, wanted in zip(self.pauses(w), (20, 45, 90, 180), strict=True):
+            self.assertAlmostEqual(pause, wanted, delta=5)
+        self.assertLess(w.time, at("2026-12-24 18:30"))
+        self.assertEqual(len(w.messages), 1)                # prévenu AVANT l'heure
+        self.assertIn("Request processing failed", w.messages[0])
+        self.evening(w, "2026-12-24", EVENING[1:])
+        self.assertEqual((len(w.messages), w.publish_calls, w.media), (1, [], []))   # une seule fois dans la soirée
+        self.assertEqual(w.video(1)["status"], "planned")
+        w.upload_modes = []
+        self.evening(w, "2026-12-25")
+        self.assertEqual([m["caption"].split()[1] for m in w.media], ["1"])
+
+    def test_one_early_warning_even_if_the_reason_changes(self):
+        w = World(videos=1)
+        w.upload_modes = [REFUSED] * 5 + ["cut"] * 5
+        w.run("2026-12-24 17:35")
+        w.run("2026-12-24 17:52")
+        self.assertEqual((len(w.uploads_seen), len(w.messages)), (10, 1))
+
+    def test_permanent_errors_are_not_retried(self):
+        errors = {"jeton": (400, {"code": 190, "message": "expired"}),
+                  "droit manquant": (400, {"code": 200, "message": "permission"}),
+                  "droit manquant (403)": (403, {"code": 10, "message": "permission"}),
+                  "limite du jour": (400, {"code": 9, "error_subcode": 2207042, "message": "limit"})}
+        for name, error in errors.items():
+            with self.subTest(name):
+                w = World(videos=1)
+                w.create_modes = [error]
+                start = at("2026-12-24 17:52")
+                self.assertEqual(w.run("2026-12-24 17:52"), 1)
+                self.assertEqual((w.containers, w.publish_calls, len(w.messages)), ({}, [], 1))
+                self.assertLess((w.time - start).total_seconds(), 20)
+
+    def test_no_retry_without_enough_time_left(self):
+        w = World(videos=1)
+        w.upload_modes = [REFUSED] * 5
+        original = w.rupload
+
+        def slow(*args):                                    # chaque envoi met 10 min avant d'échouer (le maximum)
+            w.time += dt.timedelta(minutes=10)
+            return original(*args)
+        w.rupload = slow
+        w.run("2026-12-24 18:38")
+        self.assertEqual(len(w.uploads_seen), 4)            # le cinquième serait coupé par GitHub au milieu
+        self.assertLess(w.time, at("2026-12-24 19:28"))
+        self.assertEqual((w.publish_calls, len(w.messages)), ([], 1))
+
+    def test_no_retry_after_closing_time(self):
+        w = World(videos=1)
+        w.upload_modes = [REFUSED] * 5
+        w.run("2026-12-24 23:29")
+        self.assertLess(w.time, at("2026-12-24 23:31"))     # on ne glisse jamais vers le lendemain
+        self.assertEqual(w.publish_calls, [])
+
+    def test_publishing_is_never_retried_by_the_new_code(self):
+        w = World(videos=1)
+        w.upload_modes = [REFUSED]
+        w.publish_modes = ["lost_before"] * 5
+        self.assertEqual(w.run("2026-12-24 18:19"), 1)
+        self.assertEqual((len(w.uploads_seen), len(w.publish_calls)), (2, 1))
 
     # ---------- Écritures en même temps, Telegram en panne ----------
 

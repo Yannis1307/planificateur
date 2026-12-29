@@ -34,6 +34,8 @@ REASONS = {
 }
 # Inutile (et risqué) d'insister le même jour.
 STOP_TODAY = {2207042, 2207050, 2207051}
+# Refaire la même demande donnerait la même réponse : en plus, légende trop longue ou trop de mentions.
+NO_RETRY = STOP_TODAY | {2207010, 2207040}
 
 
 class ApiError(Exception):
@@ -48,6 +50,13 @@ class ApiError(Exception):
         """True = refus net. False = erreur du serveur Instagram (HTTP 5xx, codes -2 à 2) : l'action a peut-être eu
         lieu quand même."""
         return self.http is not None and 400 <= self.http < 500 and self.code not in (None, -2, -1, 1, 2)
+
+    @property
+    def permanent(self):
+        """True = inutile de réessayer tout de suite : jeton expiré ou refusé (102, 190, HTTP 401), droit manquant
+        (10, 200 à 299, HTTP 403), limite de publications atteinte, compte bloqué, légende refusée."""
+        code = self.code if isinstance(self.code, int) else 0
+        return self.http in (401, 403) or code in (10, 102, 190) or 200 <= code <= 299 or self.subcode in NO_RETRY
 
 
 def explain(error, http):

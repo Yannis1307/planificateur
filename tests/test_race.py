@@ -19,8 +19,11 @@ from .fake import ACCOUNT, ID, VAULT, World, at
 class SlowWorld(World):
     """Instagram met un moment à préparer un fichier."""
     processing = 0
+    failures = None   # tirage au sort : l'envoi du fichier échoue 6 fois sur 10
 
     def rupload(self, method, path, query, headers, data):
+        if self.failures and self.failures.random() < 0.6:
+            self.upload_modes = ["cut"]
         answer = super().rupload(method, path, query, headers, data)
         box = self.containers[path.rsplit("/", 1)[1]]
         box.update(status="IN_PROGRESS", ready=self.time + dt.timedelta(seconds=self.processing))
@@ -96,25 +99,25 @@ def race(world, starts, rng):
 
 
 class RaceTest(unittest.TestCase):
-    def play(self, first, gap, seed, processing):
+    def play(self, first, gap, seed, processing, failures=None):
         """Deux passages à `gap` secondes d'écart, puis un autre plus tard le même soir, puis le lendemain."""
         world = SlowWorld(videos=3)
-        world.processing = processing
+        world.processing, world.failures = processing, failures
         start = at(f"2026-12-24 {first}")
         race(world, [start, start + dt.timedelta(seconds=gap)], random.Random(seed))
         self.assertLessEqual(len(world.media), 1, "deux publications pendant la course")
-        world.processing = 0
+        world.processing, world.failures = 0, None
         world.run("2026-12-24 22:08")
         self.assertEqual(len(world.media), 1, "une seule publication ce soir-là")
         world.run("2026-12-25 18:38")
         self.assertEqual([m["caption"][:9] for m in reversed(world.media)], ["Légende 1", "Légende 2"])
 
-    def many(self, first, gaps, tries, processing=(0, 20, 45)):
+    def many(self, first, gaps, tries, processing=(0, 20, 45), failing=False):
         rng = random.Random(first)
         for number in range(tries):
             gap, wait = rng.uniform(*gaps), rng.choice(processing)
             with self.subTest(start=first, gap=round(gap, 1), seed=number, processing=wait):
-                self.play(first, gap, number, wait)
+                self.play(first, gap, number, wait, random.Random(number) if failing else None)
 
     def test_both_wait_for_the_exact_hour(self):
         self.many("17:50", (0, 300), 150)
@@ -124,6 +127,11 @@ class RaceTest(unittest.TestCase):
 
     def test_both_are_late(self):
         self.many("19:08", (0, 90), 300)
+
+    def test_uploads_that_fail_and_start_again(self):
+        """Les nouveaux essais allongent la préparation : l'autre passage a le temps de publier entre-temps."""
+        self.many("18:22", (0, 400), 200, failing=True)
+        self.many("19:08", (0, 400), 200, failing=True)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ MESSAGES = {
     "changed": "Fin : le contenu vient de changer, le passage suivant prendra le relais.",
     # Étapes
     "file_sent": "Fichier envoyé.",
+    "retry": "Nouvel essai.",
     "ready": "Préparation terminée.",
     "waiting": "Attente de l'heure prévue...",
     "attempt_saved": "Tentative enregistrée.",

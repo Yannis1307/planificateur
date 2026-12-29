@@ -25,6 +25,8 @@ PREPARE_BEFORE = dt.timedelta(hours=1)
 CONTAINER_LIFE = dt.timedelta(hours=20)   # effacé au bout de 24 h
 SETTLE = dt.timedelta(minutes=2)          # délai avant de croire « pas publié »
 MAX_BAD_DAYS = 2   # une vidéo refusée ce nombre de JOURS différents est mise de côté
+SEND_PAUSES = (20, 45, 90, 180)   # entre deux essais d'envoi du fichier : 5 essais en tout
+SEND_MARGIN = 6 * 60              # un envoi peut durer 10 min au pire, et le workflow coupe 5 min après RUN_SECONDS
 
 
 class Stop(Exception):
@@ -33,6 +35,10 @@ class Stop(Exception):
 
 class Failure(Exception):
     """Échec à signaler dans la messagerie privée."""
+
+
+class SendFailed(Failure):
+    """Le fichier n'est pas parti, malgré les nouveaux essais : à signaler même avant l'heure prévue."""
 
 
 class Clock:
@@ -91,7 +97,7 @@ class Publisher:
         except (Failure, VaultError, ApiError, RepoError, web.NetError) as exc:
             log({ApiError: "failed_remote", RepoError: "failed_storage", web.NetError: "failed_network"}
                 .get(type(exc), "failed"))
-            self.report_failure(str(exc))
+            self.report_failure(str(exc), early=isinstance(exc, SendFailed))
             return 1
 
     def publish_today(self):
@@ -144,10 +150,28 @@ class Publisher:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "video.mp4"
             path.write_bytes(self.repo.download_file(video["asset_id"], video["file"]))
-            container_id, uri = self.api.create_container(video["caption"], video.get("thumb_offset"))
-            self.api.upload(uri, path)
+            container_id = self.send_with_retries(video, path)
         log("file_sent")
         return {"id": container_id, "created_at": utc_iso(self.clock.now())}
+
+    def send_with_retries(self, video, path):
+        """Un conteneur NEUF à chaque essai. Rien n'est visible sur le compte à cette étape : recommencer est sans
+        risque. La publication, elle, n'est jamais refaite ici (voir publish)."""
+        for pause in (*SEND_PAUSES, None):
+            try:
+                container_id, uri = self.api.create_container(video["caption"], video.get("thumb_offset"))
+                self.api.upload(uri, path)
+                return container_id
+            except (ApiError, web.NetError) as exc:
+                if pause is None or getattr(exc, "permanent", False) or not self.time_to_retry(pause):
+                    raise SendFailed(str(exc)) from exc
+            log("retry")
+            self.clock.sleep(pause)
+
+    def time_to_retry(self, pause):
+        now = self.clock.now()
+        return (self.clock.left() >= pause + SEND_MARGIN
+                and now + dt.timedelta(seconds=pause) < plan.closing(self.account, now.date()))
 
     def rejected(self, video, reason):
         """Le conteneur est inutilisable : l'essai suivant en créera un autre. Refusée 2 jours différents (et pas
@@ -335,10 +359,12 @@ class Publisher:
                               f"{self.account['folder']} puis tapez {self.account['sync_command']}"):
             self.save(lambda s: s["alerts"].update(stock_empty=True))
 
-    def report_failure(self, reason):
-        """Prévient une fois par jour pour une même raison (les passages de secours réessaient plusieurs fois)."""
+    def report_failure(self, reason, early=False):
+        """Prévient une fois par jour pour une même raison (les passages de secours réessaient plusieurs fois).
+        Avant l'heure de publication, seulement si le fichier n'est pas parti (early), et un seul message en tout."""
         now = self.clock.now()
-        if now < plan.moment(self.account, now.date()):
+        before = now < plan.moment(self.account, now.date())
+        if before and not early:
             return  # encore rien de grave : les passages suivants réessaient avant l'heure de publication
         reason = web.redact(reason)[:600]
         try:
@@ -346,7 +372,7 @@ class Publisher:
         except (VaultError, RepoError, web.NetError):
             told = {}
         reasons = told.get("reasons", []) if told.get("day") == now.date().isoformat() else []
-        if reason not in reasons:
+        if reason not in reasons and not (before and reasons):
             if self.messages.send(f"❌ {self.name} : échec. {reason}\nNouvel essai automatique plus tard ce soir s'il "
                             f"reste un passage, sinon demain à {self.account['publish_at']}."):
                 reasons = reasons + [reason]

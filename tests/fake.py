@@ -51,6 +51,9 @@ class World:
         self.messages = []
         self.publish_calls = []    # (heure, état enregistré au moment de l'appel)
         self.publish_modes = []    # comportement des prochains media_publish ; vide = succès
+        self.create_modes = []     # réponses aux prochaines créations de conteneur : (HTTP, erreur) ; vide = succès
+        self.upload_modes = []     # réponses aux prochains envois de fichier : (HTTP, corps), "cut" ou "ok"
+        self.uploads_seen = []     # (heure, conteneur) de chaque envoi, réussi ou non
         self.container_result = "FINISHED"
         self.media_down = False
         self.telegram_down = False
@@ -158,6 +161,12 @@ class World:
         assert headers["Authorization"] == "OAuth tok" and headers["offset"] == "0"
         body = data.read()
         assert headers["file_size"] == str(len(body))
+        self.uploads_seen.append((self.time, path.rsplit("/", 1)[1]))
+        mode = self.upload_modes.pop(0) if self.upload_modes else "ok"
+        if mode == "cut":
+            raise web.NetError("coupure")
+        if mode != "ok":
+            return mode
         self.containers[path.rsplit("/", 1)[1]].update(bytes=body, status=self.container_result)
         return 200, {"success": True}
 
@@ -185,6 +194,9 @@ class World:
         if path == "178/media" and method == "POST":
             assert params["media_type"] == "REELS" and params["upload_type"] == "resumable"
             assert params["share_to_feed"] == "true"
+            if self.create_modes:
+                status, error = self.create_modes.pop(0)
+                return status, {"error": error}
             number = f"c{len(self.containers) + 1}"
             self.containers[number] = {"status": "IN_PROGRESS", "caption": params["caption"],
                                        "thumb_offset": params.get("thumb_offset")}
