@@ -27,7 +27,6 @@ SETTLE = dt.timedelta(minutes=2)          # délai avant de croire « pas publi�
 MAX_BAD_DAYS = 2   # une vidéo refusée ce nombre de JOURS différents est mise de côté
 SEND_PAUSES = (20, 45, 90, 180)   # entre deux essais d'envoi du fichier : 5 essais en tout
 LINK_PAUSES = (5, 5, 5, 10, 10, 15, 15, 30, 30, 30, 60, 60, 60)   # Instagram lit et prépare le fichier : 6 min au plus
-LINK_LIFE = 6 * 60                # le lien signé de GitHub meurt seul au bout de 5 min
 SEND_MARGIN = 6 * 60              # un envoi peut durer 10 min au pire, et le workflow coupe 5 min après RUN_SECONDS
 
 
@@ -43,10 +42,12 @@ class SendFailed(Failure):
     """Le fichier n'est pas parti, malgré les nouveaux essais : à signaler même avant l'heure prévue."""
 
 
-def send_by_link(repo, api, clock, video, data, deadline=None):
-    """Instagram vient lire la vidéo par un lien temporaire. Renvoie (conteneur FINISHED, lien déjà effacé).
-    Le fichier est effacé dès qu'Instagram a fini, ou en cas d'échec (ApiError, RepoError, NetError). Rien n'est publié."""
+def send_by_link(repo, api, clock, video, data, links, deadline=None):
+    """Instagram vient lire la vidéo par un lien temporaire. Renvoie un conteneur FINISHED.
+    Le fichier est effacé dès qu'Instagram a fini, ou en cas d'échec (ApiError, RepoError, NetError). Rien n'est publié.
+    Le lien est ajouté à links, avec deleted=True si le fichier est bien effacé."""
     link = repo.open_link(data, clock.now())
+    links.append(link)
     log("link_open")
     try:
         container_id, _ = api.create_container(video["caption"], video.get("thumb_offset"), link["url"])
@@ -65,20 +66,7 @@ def send_by_link(repo, api, clock, video, data, deadline=None):
     finally:
         link["deleted"] = repo.close_link(link)
         log("link_deleted" if link["deleted"] else "link_left")
-    return container_id, link
-
-
-def link_is_dead(repo, clock, link):
-    """Attend que le lien ne réponde plus, même gardé en mémoire par un serveur (5 min au plus après sa création)."""
-    for waited in range(0, LINK_LIFE + 1, 30):
-        try:
-            if not repo.link_answers(link):
-                return True
-        except web.NetError:
-            pass
-        if waited < LINK_LIFE:
-            clock.sleep(30)
-    return False
+    return container_id
 
 
 class Clock:
@@ -105,7 +93,7 @@ class Publisher:
         self.id, self.account, self.name = account_id, account, account["label"]
         self.repo, self.api, self.messages = repo, api, messages
         self.clock = clock or Clock()
-        self.link = None       # lien temporaire de ce passage : on vérifie à la fin qu'il ne répond plus
+        self.links = []        # liens temporaires de ce passage
 
     # ---------- État ----------
 
@@ -129,7 +117,7 @@ class Publisher:
         try:
             return self.evening()
         finally:
-            self.check_link()
+            self.remember_links()
 
     def evening(self):
         try:
@@ -207,19 +195,29 @@ class Publisher:
     def send_link(self, video, data):
         """Conteneur prêt, ou None si le lien n'a pas marché."""
         try:
-            container_id, self.link = send_by_link(self.repo, self.api, self.clock, video, data,
-                                                   plan.closing(self.account, self.clock.now().date()))
-            return container_id
+            return send_by_link(self.repo, self.api, self.clock, video, data, self.links,
+                                plan.closing(self.account, self.clock.now().date()))
         except (ApiError, RepoError, web.NetError) as exc:
             if getattr(exc, "permanent", False):              # jeton, droit, limite : l'envoi direct dirait pareil
                 raise SendFailed(str(exc)) from exc
             log("direct")
             return None
 
-    def check_link(self):
-        """En tout dernier, après la publication : elle n'attend jamais cette vérification."""
-        if self.link and self.clock.left() > LINK_LIFE:
-            log("link_dead" if link_is_dead(self.repo, self.clock, self.link) else "link_alive")
+    def remember_links(self):
+        """Tout à la fin : garde l'adresse (chiffrée) des liens de ce passage, pour vérifier plus tard qu'elle est morte."""
+        new = [{"url": link["url"], "at": utc_iso(self.clock.now())} for link in self.links]
+        try:
+            if new:
+                self.save(lambda s: s.update(links=[x for x in s.get("links", []) if x not in new] + new))
+        except (VaultError, RepoError, web.NetError):
+            log("cleanup_later")
+
+    def forget_dead_links(self):
+        dead = [x for x in self.state.get("links", []) if not self.repo.link_answers(x)]
+        if dead:
+            self.save(lambda s: s.update(links=[x for x in s.get("links", []) if x not in dead]))
+        if dead or self.state.get("links"):
+            log("link_alive" if self.state.get("links") else "link_dead")
 
     def send_with_retries(self, video, path):
         """Un conteneur NEUF à chaque essai. Rien n'est visible sur le compte à cette étape : recommencer est sans
@@ -400,6 +398,7 @@ class Publisher:
             for link in self.repo.forgotten_links(self.clock.now() - dt.timedelta(minutes=15)):
                 if not self.repo.close_link(link):
                     log("link_left")
+            self.forget_dead_links()
         except (RepoError, web.NetError):
             log("cleanup_later")
         for video in [v for v in self.state["videos"] if v["status"] == "published"]:

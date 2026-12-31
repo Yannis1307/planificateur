@@ -60,7 +60,7 @@ class World:
         self.link_asset = 0        # pour refuser d'effacer : nombre de prochains effacements ratés
         self.drafts = {}           # brouillons (invisibles du public) : id -> {"tag", "assets"}
         self.links_seen = []       # (heure, lien) de chaque lecture par Instagram
-        self.link_ends = {}        # lien -> heure où il meurt (5 min, même si le fichier est effacé)
+        self.link_ends = {}        # lien -> heure où il meurt (2 h, même si le fichier est effacé)
         self.media_down = False
         self.telegram_down = False
         self.before_write = None   # appelé une fois juste avant une écriture (écriture concurrente)
@@ -202,7 +202,7 @@ class World:
             del owner["assets"][number]
             return 204, b""
         url = f"https://release-assets.githubusercontent.com/{number}?sig=SIGNATURE-{number}"
-        self.link_ends[url] = (self.time + dt.timedelta(minutes=5), owner["assets"][number])
+        self.link_ends[url] = (self.time + dt.timedelta(hours=2), owner["assets"][number])
         return 302, url
 
     def signed(self, method, path, url, headers, data):

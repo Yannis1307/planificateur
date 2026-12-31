@@ -9,7 +9,7 @@ from . import plan, web
 from .api import ApiError
 from .journal import log
 from .repo import RepoError
-from .run import Clock, link_is_dead, send_by_link
+from .run import Clock, send_by_link
 from .vault import VaultError
 
 TEST_TAG = "files-check"
@@ -72,7 +72,7 @@ def check_file(account_id, repo, api, clock, result):
     for video in videos:
         data = repo.download_file(video["asset_id"], video["file"])
         try:
-            links.append(send_by_link(repo, api, clock, video, data)[1])
+            send_by_link(repo, api, clock, video, data, links)
             result(links[-1]["deleted"], "check_link_ok", "link_left", f"{video['name']} : fichier temporaire pas effacé")
             continue
         except (ApiError, RepoError, web.NetError) as exc:
@@ -94,5 +94,3 @@ def check_file(account_id, repo, api, clock, result):
             clock.sleep(pause)
         result(status.get("status_code") == "FINISHED", "check_state_FINISHED", "check_state_other",
                f"{name} : {status.get('status_code')} : {status.get('status')}")
-    for link in links:
-        result(link_is_dead(repo, clock, link), "check_link_dead_ok", "check_link_dead_bad", "le lien temporaire répond encore")

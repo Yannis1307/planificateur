@@ -191,7 +191,9 @@ class Repo:
 
     def open_link(self, data, now):
         """Dépose la vidéo dans un BROUILLON de « release » : invisible sans être connecté au dépôt, absent de toutes les
-        listes publiques. GitHub en donne un lien signé, impossible à deviner, valable 5 minutes et pour ce seul fichier.
+        listes publiques. GitHub en donne un lien impossible à deviner, pour ce seul fichier. Le fichier est effacé juste
+        après, mais les serveurs de GitHub en gardent un moment une copie à cette même adresse (mesuré le 31/12/2026) :
+        l'adresse n'est donc écrite que dans l'état chiffré, le temps de vérifier qu'elle ne répond plus.
         Renvoie {"release_id", "asset_id", "url"}. En cas d'échec, rien ne reste."""
         name = f"{LINK}{int(now.timestamp())}-{secrets.token_hex(12)}"   # l'heure sert à forgotten_links
         draft = self._call("POST", "/releases", {"tag_name": name, "name": name, "draft": True})[1]

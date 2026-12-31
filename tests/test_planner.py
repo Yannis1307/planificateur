@@ -295,8 +295,20 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(w.containers["c1"]["bytes"], b"video1 SECRET-PRIVE")       # cette vidéo, et elle seule
         self.assertEqual((left, w.drafts), ([{}], {}))
         log = self.output.getvalue()
-        for text in ("Lien temporaire prêt.", "Fichier temporaire effacé.", "Le lien temporaire ne répond plus."):
+        for text in ("Lien temporaire prêt.", "Fichier temporaire effacé."):
             self.assertEqual(log.count(text + "\n"), 1, text)
+
+    def test_link_is_followed_until_it_is_dead(self):
+        w = self.linked(videos=1)
+        w.run("2026-12-24 18:38")
+        self.assertEqual([x["url"] for x in w.state["links"]], [w.links_seen[0][1]])
+        w.run("2026-12-24 19:08")
+        self.assertEqual(len(w.state["links"]), 1)
+        self.assertNotIn("Le lien temporaire ne répond plus.", self.output.getvalue())
+        w.run("2026-12-24 21:00")
+        self.assertEqual(w.state["links"], [])
+        self.assertIn("Le lien temporaire ne répond plus.\n", self.output.getvalue())
+        self.assertEqual(len(w.media), 1)
 
     def test_link_shows_no_key_and_no_name(self):
         w = self.linked(videos=1)
@@ -355,7 +367,7 @@ class PublisherTest(unittest.TestCase):
         w = self.linked(videos=1)
         self.assertEqual(self.check(w)[0], 0)
         self.assertEqual((len(w.links_seen), w.uploads_seen, w.media, w.drafts), (1, [], [], {}))
-        self.assertIn("[OK] le lien temporaire ne répond plus\n", self.output.getvalue())
+        self.assertIn("[OK] lien temporaire : FINISHED\n", self.output.getvalue())
         self.assertEqual(w.video(1)["status"], "planned")
 
     def test_check_says_when_the_link_fails(self):
