@@ -278,6 +278,93 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(w.run("2026-12-24 18:19"), 1)
         self.assertEqual((len(w.uploads_seen), len(w.publish_calls)), (2, 1))
 
+    # ---------- Lien temporaire : Instagram vient lire la vidéo ----------
+
+    def linked(self, **options):
+        w = World(**options)
+        w.link_works = True
+        return w
+
+    def test_link_is_used_first_and_erased_before_publishing(self):
+        w = self.linked(videos=2)
+        original, left = w.make_public, []
+        w.make_public = lambda box: left.append(dict(w.drafts)) or original(box)
+        self.assertEqual(w.run("2026-12-24 18:38"), 0)
+        self.assertEqual((len(w.media), len(w.publish_calls), len(w.containers)), (1, 1, 1))
+        self.assertEqual((len(w.links_seen), w.uploads_seen), (1, []))
+        self.assertEqual(w.containers["c1"]["bytes"], b"video1 SECRET-PRIVE")       # cette vidéo, et elle seule
+        self.assertEqual((left, w.drafts), ([{}], {}))
+        log = self.output.getvalue()
+        for text in ("Lien temporaire prêt.", "Fichier temporaire effacé.", "Le lien temporaire ne répond plus."):
+            self.assertEqual(log.count(text + "\n"), 1, text)
+
+    def test_link_shows_no_key_and_no_name(self):
+        w = self.linked(videos=1)
+        w.run("2026-12-24 18:38")
+        link = w.links_seen[0][1]
+        for secret in ("ghs", "tok", "bot", PRIVATE, "compte", "01"):
+            self.assertNotIn(secret, link.removeprefix("https://release-assets.githubusercontent.com/"))
+        self.assertEqual(web.redact(f"erreur {link} fin"), "erreur <secret> fin")
+        self.assertFalse(any(b"video1" in sent or b"tmp-" in sent.split(b" ")[0] for sent in w.public))
+
+    def test_direct_upload_when_the_link_fails(self):
+        w = self.linked(videos=2)
+        w.link_result = "ERROR"
+        self.assertEqual(w.run("2026-12-24 18:38"), 0)
+        self.assertEqual((len(w.links_seen), len(w.uploads_seen), len(w.media), len(w.publish_calls)), (1, 1, 1, 1))
+        self.assertEqual((w.drafts, [m[0] for m in w.messages]), ({}, ["✅"]))
+        self.assertIn("Le lien n'a pas marché, envoi direct.\n", self.output.getvalue())
+
+    def test_link_and_direct_both_fail(self):
+        w = self.linked(videos=1)
+        w.link_result, w.upload_modes = "ERROR", [REFUSED] * 5
+        self.assertEqual(w.run("2026-12-24 17:52"), 1)
+        self.assertEqual((w.publish_calls, w.drafts, len(w.messages), w.video(1)["status"]), ([], {}, 1, "planned"))
+
+    def test_link_never_ready_is_erased_too(self):
+        w = self.linked(videos=1)
+        w.link_result = "IN_PROGRESS"
+        self.assertEqual(w.run("2026-12-24 17:52"), 0)
+        self.assertEqual((w.drafts, len(w.uploads_seen), len(w.media)), ({}, 1, 1))
+        self.assertEqual([f"{when:%H:%M}" for when, _ in w.publish_calls], ["18:30"])
+
+    def test_link_does_not_slip_after_closing_time(self):
+        w = self.linked(videos=1)
+        w.link_result, w.upload_modes = "IN_PROGRESS", [REFUSED] * 5
+        w.run("2026-12-24 23:29")
+        self.assertLess(w.time, at("2026-12-24 23:32"))
+        self.assertEqual((w.publish_calls, w.drafts), ([], {}))
+
+    def test_temporary_file_is_erased_again_later(self):
+        w = self.linked(videos=2)
+        w.link_asset = 3                                     # GitHub refuse les 3 essais
+        w.run("2026-12-24 18:38")
+        self.assertEqual((len(w.media), len(w.drafts)), (1, 1))
+        w.run("2026-12-24 18:50")
+        self.assertEqual(len(w.drafts), 1)                   # trop récent : peut-être un autre passage
+        w.run("2026-12-24 19:08")
+        self.assertEqual((len(w.media), w.drafts), (1, {}))
+
+    def test_link_permanent_error_is_not_retried(self):
+        w = self.linked(videos=1)
+        w.create_modes = [(400, {"code": 190, "message": "expired"})]
+        self.assertEqual(w.run("2026-12-24 18:38"), 1)
+        self.assertEqual((w.containers, w.drafts, w.uploads_seen, len(w.messages)), ({}, {}, [], 1))
+
+    def test_check_uses_the_link_and_never_publishes(self):
+        w = self.linked(videos=1)
+        self.assertEqual(self.check(w)[0], 0)
+        self.assertEqual((len(w.links_seen), w.uploads_seen, w.media, w.drafts), (1, [], [], {}))
+        self.assertIn("[OK] le lien temporaire ne répond plus\n", self.output.getvalue())
+        self.assertEqual(w.video(1)["status"], "planned")
+
+    def test_check_says_when_the_link_fails(self):
+        w = self.linked(videos=1)
+        w.link_result = "ERROR"
+        self.assertEqual(self.check(w)[0], 1)
+        self.assertEqual((len(w.uploads_seen), w.media, w.drafts), (1, [], {}))
+        self.assertIn("[ÉCHEC] lien temporaire refusé\n", self.output.getvalue())
+
     # ---------- Écritures en même temps, Telegram en panne ----------
 
     def test_concurrent_write_is_kept(self):
@@ -316,7 +403,7 @@ class PublisherTest(unittest.TestCase):
                      FakeClock(w)), api
 
     def test_check_never_publishes(self):
-        w = World()
+        w = self.linked()
         code, api = self.check(w)
         self.assertEqual((code, w.publish_calls, w.messages), (0, [], []))
         self.assertEqual(w.containers["c1"]["status"], "FINISHED")
@@ -333,7 +420,7 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual([c["thumb_offset"] for c in w.containers.values()], ["533", None])
 
     def test_check_tries_every_waiting_video(self):
-        w = World(videos=2)
+        w = self.linked(videos=2)
         self.assertEqual(self.check(w)[0], 0)
         self.assertIn(b"video1", w.containers["c1"]["bytes"])
         self.assertIn(b"video2", w.containers["c2"]["bytes"])

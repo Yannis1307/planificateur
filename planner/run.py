@@ -26,6 +26,8 @@ CONTAINER_LIFE = dt.timedelta(hours=20)   # effacé au bout de 24 h
 SETTLE = dt.timedelta(minutes=2)          # délai avant de croire « pas publié »
 MAX_BAD_DAYS = 2   # une vidéo refusée ce nombre de JOURS différents est mise de côté
 SEND_PAUSES = (20, 45, 90, 180)   # entre deux essais d'envoi du fichier : 5 essais en tout
+LINK_PAUSES = (5, 5, 5, 10, 10, 15, 15, 30, 30, 30, 60, 60, 60)   # Instagram lit et prépare le fichier : 6 min au plus
+LINK_LIFE = 6 * 60                # le lien signé de GitHub meurt seul au bout de 5 min
 SEND_MARGIN = 6 * 60              # un envoi peut durer 10 min au pire, et le workflow coupe 5 min après RUN_SECONDS
 
 
@@ -39,6 +41,44 @@ class Failure(Exception):
 
 class SendFailed(Failure):
     """Le fichier n'est pas parti, malgré les nouveaux essais : à signaler même avant l'heure prévue."""
+
+
+def send_by_link(repo, api, clock, video, data, deadline=None):
+    """Instagram vient lire la vidéo par un lien temporaire. Renvoie (conteneur FINISHED, lien déjà effacé).
+    Le fichier est effacé dès qu'Instagram a fini, ou en cas d'échec (ApiError, RepoError, NetError). Rien n'est publié."""
+    link = repo.open_link(data, clock.now())
+    log("link_open")
+    try:
+        container_id, _ = api.create_container(video["caption"], video.get("thumb_offset"), link["url"])
+        status = {}
+        for pause in LINK_PAUSES:
+            clock.sleep(pause)
+            try:
+                status = api.container(container_id)
+            except web.NetError:
+                continue               # une coupure ne dit rien du fichier : on redemande
+            if status.get("status_code") != "IN_PROGRESS" or (deadline and clock.now() >= deadline):
+                break
+        if status.get("status_code") != "FINISHED":
+            raise ApiError(web.redact(f"vidéo pas lue par le lien ({status.get('status_code')} : {status.get('status', '?')})"))
+        log("link_read")
+    finally:
+        link["deleted"] = repo.close_link(link)
+        log("link_deleted" if link["deleted"] else "link_left")
+    return container_id, link
+
+
+def link_is_dead(repo, clock, link):
+    """Attend que le lien ne réponde plus, même gardé en mémoire par un serveur (5 min au plus après sa création)."""
+    for waited in range(0, LINK_LIFE + 1, 30):
+        try:
+            if not repo.link_answers(link):
+                return True
+        except web.NetError:
+            pass
+        if waited < LINK_LIFE:
+            clock.sleep(30)
+    return False
 
 
 class Clock:
@@ -65,6 +105,7 @@ class Publisher:
         self.id, self.account, self.name = account_id, account, account["label"]
         self.repo, self.api, self.messages = repo, api, messages
         self.clock = clock or Clock()
+        self.link = None       # lien temporaire de ce passage : on vérifie à la fin qu'il ne répond plus
 
     # ---------- État ----------
 
@@ -85,6 +126,12 @@ class Publisher:
 
     def run(self):
         """0 = tout va bien (même s'il n'y avait rien à faire), 1 = échec."""
+        try:
+            return self.evening()
+        finally:
+            self.check_link()
+
+    def evening(self):
         try:
             self.state = self.repo.read_state(self.id)
             self.settle_previous()
@@ -148,11 +195,31 @@ class Publisher:
 
     def send_file(self, video):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "video.mp4"
-            path.write_bytes(self.repo.download_file(video["asset_id"], video["file"]))
-            container_id = self.send_with_retries(video, path)
+            data = self.repo.download_file(video["asset_id"], video["file"])
+            container_id = self.send_link(video, data)
+            if not container_id:                              # secours : l'envoi direct
+                path = Path(folder) / "video.mp4"
+                path.write_bytes(data)
+                container_id = self.send_with_retries(video, path)
         log("file_sent")
         return {"id": container_id, "created_at": utc_iso(self.clock.now())}
+
+    def send_link(self, video, data):
+        """Conteneur prêt, ou None si le lien n'a pas marché."""
+        try:
+            container_id, self.link = send_by_link(self.repo, self.api, self.clock, video, data,
+                                                   plan.closing(self.account, self.clock.now().date()))
+            return container_id
+        except (ApiError, RepoError, web.NetError) as exc:
+            if getattr(exc, "permanent", False):              # jeton, droit, limite : l'envoi direct dirait pareil
+                raise SendFailed(str(exc)) from exc
+            log("direct")
+            return None
+
+    def check_link(self):
+        """En tout dernier, après la publication : elle n'attend jamais cette vérification."""
+        if self.link and self.clock.left() > LINK_LIFE:
+            log("link_dead" if link_is_dead(self.repo, self.clock, self.link) else "link_alive")
 
     def send_with_retries(self, video, path):
         """Un conteneur NEUF à chaque essai. Rien n'est visible sur le compte à cette étape : recommencer est sans
@@ -329,6 +396,12 @@ class Publisher:
     # ---------- Après la publication : messages et ménage (refait au passage suivant si ça rate) ----------
 
     def tidy(self):
+        try:                       # un passage coupé net a pu laisser son fichier temporaire
+            for link in self.repo.forgotten_links(self.clock.now() - dt.timedelta(minutes=15)):
+                if not self.repo.close_link(link):
+                    log("link_left")
+        except (RepoError, web.NetError):
+            log("cleanup_later")
         for video in [v for v in self.state["videos"] if v["status"] == "published"]:
             fields = {}
             if video.get("asset_id"):

@@ -1,4 +1,5 @@
-"""Vérification complète SANS publier : compte, droits du jeton, envoi d'un fichier jusqu'à FINISHED, messagerie.
+"""Vérification complète SANS publier : compte, droits du jeton, fichier donné par un lien temporaire jusqu'à FINISHED
+(et par l'envoi direct si le lien échoue), messagerie.
 Le client est créé sans le droit de publier (allow_publish=False). Le fichier préparé expire seul en 24 h.
 Journal public : phrases fixes seulement. En cas de problème, les détails partent dans la messagerie privée."""
 import tempfile
@@ -8,7 +9,7 @@ from . import plan, web
 from .api import ApiError
 from .journal import log
 from .repo import RepoError
-from .run import Clock
+from .run import Clock, link_is_dead, send_by_link
 from .vault import VaultError
 
 TEST_TAG = "files-check"
@@ -67,11 +68,18 @@ def check_file(account_id, repo, api, clock, result):
                   for a in (repo.assets(release) if release else [])[:1]]
     if not videos:
         result(False, "", "check_file_missing")
-    sent = []
+    sent, links = [], []
     for video in videos:
+        data = repo.download_file(video["asset_id"], video["file"])
+        try:
+            links.append(send_by_link(repo, api, clock, video, data)[1])
+            result(links[-1]["deleted"], "check_link_ok", "link_left", f"{video['name']} : fichier temporaire pas effacé")
+            continue
+        except (ApiError, RepoError, web.NetError) as exc:
+            result(False, "", "check_link_bad", f"{video['name']} : {exc}")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "video.mp4"
-            path.write_bytes(repo.download_file(video["asset_id"], video["file"]))
+            path.write_bytes(data)
             container_id, uri = api.create_container(video["caption"], video.get("thumb_offset"))
             api.upload(uri, path)
         log("check_file_ok")
@@ -86,3 +94,5 @@ def check_file(account_id, repo, api, clock, result):
             clock.sleep(pause)
         result(status.get("status_code") == "FINISHED", "check_state_FINISHED", "check_state_other",
                f"{name} : {status.get('status_code')} : {status.get('status')}")
+    for link in links:
+        result(link_is_dead(repo, clock, link), "check_link_dead_ok", "check_link_dead_bad", "le lien temporaire répond encore")

@@ -29,6 +29,9 @@ class SlowWorld(World):
         box.update(status="IN_PROGRESS", ready=self.time + dt.timedelta(seconds=self.processing))
         return answer
 
+    def filled(self, box):
+        box.update(status="IN_PROGRESS", ready=self.time + dt.timedelta(seconds=self.processing))
+
     def graph(self, method, path, query, headers, data):
         for box in self.containers.values():
             if box["status"] == "IN_PROGRESS" and "ready" in box and self.time >= box["ready"]:
@@ -99,10 +102,10 @@ def race(world, starts, rng):
 
 
 class RaceTest(unittest.TestCase):
-    def play(self, first, gap, seed, processing, failures=None):
+    def play(self, first, gap, seed, processing, failures=None, link=False):
         """Deux passages à `gap` secondes d'écart, puis un autre plus tard le même soir, puis le lendemain."""
         world = SlowWorld(videos=3)
-        world.processing, world.failures = processing, failures
+        world.processing, world.failures, world.link_works = processing, failures, link
         start = at(f"2026-12-24 {first}")
         race(world, [start, start + dt.timedelta(seconds=gap)], random.Random(seed))
         self.assertLessEqual(len(world.media), 1, "deux publications pendant la course")
@@ -111,13 +114,15 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(len(world.media), 1, "une seule publication ce soir-là")
         world.run("2026-12-25 18:38")
         self.assertEqual([m["caption"][:9] for m in reversed(world.media)], ["Légende 1", "Légende 2"])
+        self.assertEqual(world.drafts, {}, "un fichier temporaire est resté")
+        self.assertEqual(bool(world.links_seen), link)
 
-    def many(self, first, gaps, tries, processing=(0, 20, 45), failing=False):
+    def many(self, first, gaps, tries, processing=(0, 20, 45), failing=False, link=False):
         rng = random.Random(first)
         for number in range(tries):
             gap, wait = rng.uniform(*gaps), rng.choice(processing)
             with self.subTest(start=first, gap=round(gap, 1), seed=number, processing=wait):
-                self.play(first, gap, number, wait, random.Random(number) if failing else None)
+                self.play(first, gap, number, wait, random.Random(number) if failing else None, link)
 
     def test_both_wait_for_the_exact_hour(self):
         self.many("17:50", (0, 300), 150)
@@ -128,6 +133,12 @@ class RaceTest(unittest.TestCase):
     def test_both_are_late(self):
         self.many("19:08", (0, 90), 300)
 
+    def test_with_the_temporary_link(self):
+        """Deux passages, deux liens : une seule publication, et aucun fichier temporaire ne reste."""
+        self.many("17:50", (0, 300), 100, link=True)
+        self.many("18:20", (585, 615), 100, link=True)
+        self.many("19:08", (0, 120), 300, link=True)
+
     def test_every_evening_of_delayed_runs(self):
         """Ce qui se passe maintenant chaque soir : le passage de 17:50 attend l'heure, celui de 18:20 aussi, et un passage normal
         en retard peut tomber au même moment."""
@@ -136,6 +147,7 @@ class RaceTest(unittest.TestCase):
             with self.subTest(seed=seed):
                 world = SlowWorld(videos=3)
                 world.processing, world.failures = rng.choice((0, 20, 45)), random.Random(seed) if seed % 3 == 0 else None
+                world.link_works = seed % 2 == 0
                 starts = [at("2026-12-24 17:50"), at("2026-12-24 18:20"), at("2026-12-24 18:29")]
                 race(world, [s + dt.timedelta(seconds=rng.uniform(0, 90)) for s in starts], rng)
                 self.assertLessEqual(len(world.media), 1, "deux publications pendant la course")

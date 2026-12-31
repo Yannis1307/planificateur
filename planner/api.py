@@ -2,6 +2,8 @@
   https://developers.facebook.com/docs/instagram-platform/content-publishing
   https://developers.facebook.com/docs/instagram-platform/content-publishing/resumable-uploads
 Étapes : créer un « conteneur » -> y envoyer le fichier -> attendre FINISHED -> media_publish.
+Deux façons de donner le fichier : un lien qu'Instagram vient lire (video_url), ou l'envoi direct (upload_type=resumable).
+L'envoi direct est refusé (« Request processing failed ») quand Instagram met plus de 35 s environ à le traiter.
 Un conteneur ne peut être publié qu'UNE fois et expire au bout de 24 h.
 """
 import datetime as dt
@@ -135,12 +137,16 @@ class Api:
 
     # ---------- Préparation (rien n'est visible sur le compte) ----------
 
-    def create_container(self, caption, thumb_offset=None):
-        """thumb_offset : l'image de couverture, en millisecondes depuis le début."""
-        params = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true"}
+    def create_container(self, caption, thumb_offset=None, video_url=None):
+        """Renvoie (id, adresse où envoyer le fichier), ou (id, None) si Instagram vient lire video_url.
+        thumb_offset : l'image de couverture, en millisecondes depuis le début."""
+        params = {"media_type": "REELS", "caption": caption, "share_to_feed": "true"}
+        params.update({"video_url": video_url} if video_url else {"upload_type": "resumable"})
         if thumb_offset is not None:
             params["thumb_offset"] = int(thumb_offset)
         result = self._call("POST", f"{self.owner_id}/media", params)
+        if video_url:
+            return result["id"], None
         uri = result.get("uri") or f"https://{UPLOAD_HOST}/ig-api-upload/{VERSION}/{result['id']}"
         parts = urllib.parse.urlsplit(uri)
         if parts.scheme != "https" or parts.hostname != UPLOAD_HOST:  # le jeton n'est envoyé qu'à Meta

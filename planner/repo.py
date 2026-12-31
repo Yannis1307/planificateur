@@ -8,6 +8,7 @@ et la modification est refaite sur la version à jour.
 import base64
 import datetime as dt
 import json
+import re
 import secrets
 import urllib.parse
 
@@ -17,6 +18,7 @@ API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 BRANCH = "state"
 LATER = "later.yml"
+LINK = "tmp-"   # brouillons de « release » des liens temporaires
 BLOCK = 8192   # le texte est complété à un multiple de cette taille : la longueur ne dit rien du contenu
 AUTHOR = {"name": "Yannis1307", "email": "206321294+Yannis1307@users.noreply.github.com"}
 
@@ -184,6 +186,65 @@ class Repo:
         if status != 200:
             raise RepoError(f"fichier introuvable dans le stock (HTTP {status})")
         return self._vault.open(blob, f"file/{name}")
+
+    # ---------- Lien temporaire : UNE vidéo lisible, le temps qu'Instagram vienne la chercher ----------
+
+    def open_link(self, data, now):
+        """Dépose la vidéo dans un BROUILLON de « release » : invisible sans être connecté au dépôt, absent de toutes les
+        listes publiques. GitHub en donne un lien signé, impossible à deviner, valable 5 minutes et pour ce seul fichier.
+        Renvoie {"release_id", "asset_id", "url"}. En cas d'échec, rien ne reste."""
+        name = f"{LINK}{int(now.timestamp())}-{secrets.token_hex(12)}"   # l'heure sert à forgotten_links
+        draft = self._call("POST", "/releases", {"tag_name": name, "name": name, "draft": True})[1]
+        link = {"release_id": draft["id"], "asset_id": None, "url": None}
+        try:
+            if draft.get("draft") is not True:
+                raise RepoError("GitHub n'a pas gardé le brouillon privé : aucun lien")
+            url = f"{UPLOADS}/repos/{self.name}/releases/{draft['id']}/assets?name={secrets.token_hex(12)}.mp4"
+            status, _, body = self._http("POST", url, {**self._headers(), "Content-Type": "video/mp4",
+                                                       "Content-Length": str(len(data))}, data, 300)
+            asset = web.parse_json(body)
+            link["asset_id"] = asset.get("id")
+            if status != 201 or asset.get("size") != len(data):
+                raise RepoError(f"dépôt du fichier temporaire raté (HTTP {status})")
+            status, headers, _ = self._http("GET", f"{API}/repos/{self.name}/releases/assets/{asset['id']}",
+                                            self._headers("application/octet-stream"), None, 60)
+            link["url"] = next((v for k, v in headers.items() if k.lower() == "location"), None)
+            if status not in (301, 302, 307) or not (link["url"] or "").startswith("https://"):
+                raise RepoError(f"GitHub n'a pas donné de lien temporaire (HTTP {status})")
+        except BaseException:
+            self.close_link(link)
+            raise
+        return link
+
+    def close_link(self, link):
+        """Efface le fichier puis son brouillon, et vérifie. True : GitHub ne les a plus. Ne lève jamais d'erreur."""
+        for _ in range(3):
+            try:
+                if link["asset_id"]:
+                    self.delete_asset(link["asset_id"])
+                self._call("DELETE", f"/releases/{link['release_id']}", ok=(204, 404))
+                left = [self._call("GET", f"/releases/{link['release_id']}", ok=(200, 404))[0]]
+                if link["asset_id"]:
+                    left.append(self._call("GET", f"/releases/assets/{link['asset_id']}", ok=(200, 404))[0])
+                if set(left) == {404}:
+                    return True
+            except (RepoError, web.NetError):
+                pass
+        return False
+
+    def link_answers(self, link):
+        """Le lien donne-t-il encore la vidéo ? (un seul octet demandé)"""
+        return self._http("GET", link["url"], {"Range": "bytes=0-0"}, None, 30)[0] in (200, 206)
+
+    def forgotten_links(self, before):
+        """Brouillons d'un passage coupé net, créés avant ce moment. Rien d'autre que les nôtres."""
+        found = []
+        for release in self._call("GET", "/releases?per_page=100")[1]:
+            made = re.fullmatch(LINK + r"(\d+)-\w+", release["tag_name"]) if release.get("draft") is True else None
+            if made and int(made[1]) < before.timestamp():
+                found.append({"release_id": release["id"], "url": None,
+                              "asset_id": next((a["id"] for a in release["assets"]), None)})
+        return found
 
     def delete_asset(self, asset_id):
         self._call("DELETE", f"/releases/assets/{asset_id}", ok=(204, 404))
